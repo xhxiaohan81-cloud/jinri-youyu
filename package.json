@@ -1,0 +1,17 @@
+{
+  "name": "jinri-youyu",
+  "version": "1.1.0",
+  "private": true,
+  "description": "今日有鱼：一款根据任务自动安排日程的离线 PWA / Android 应用",
+  "license": "MIT",
+  "scripts": {
+    "serve": "python3 scripts/serve_web.py",
+    "mock-ai": "python3 scripts/mock_ai.py",
+    "test": "node tests/scheduler.test.js && node tests/ui.test.js",
+    "test:browser": "bash scripts/test_browser.sh"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "playwright": "^1.66.1"
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+android/build/
+android/assets/
+android/autoplan.keystore
+*.keystore
+*.jks
+*.apk
+*.aab
+__pycache__/
+*.pyc
+.DS_Store
+test-results/
+playwright-report/
+screenshots/
+
+package-lock.json
