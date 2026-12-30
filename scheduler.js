@@ -343,6 +343,7 @@
     let time = null;
     let hasTime = false;
     let specified = false;
+    let nightHint = false;
     const nowD = new Date(now);
     const today = startOfDay(now);
     const take = (re, fn) => {
@@ -377,6 +378,7 @@
     if (!date) take(/(\d{1,2})\s*[/-]\s*(\d{1,2})(?!\d)/, (m) => setByMonthDay(Number(m[1]), Number(m[2])));
     if (!date) take(/(\d+)\s*(?:天后|天内|日内|天后内)/, (m) => setByOffset(Number(m[1])));
     if (!date) take(/(大后天|后天|明天|明日|今天|今日|今晚|明晚)/, (m) => {
+      if (m[1] === '今晚' || m[1] === '明晚') nightHint = true;
       const offsets = { '今天': 0, '今日': 0, '今晚': 0, '明天': 1, '明日': 1, '明晚': 1, '后天': 2, '大后天': 3 };
       return setByOffset(offsets[m[1]] || 0);
     });
@@ -404,16 +406,28 @@
       return setDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
     });
 
-    // 时间：18点 / 18:30 / 下午3点半 / 周五18点前
+    // 时间：18点 / 18:30 / 下午3点半 / 周五18点前 / 下午三点前
     const timeRe = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*(\d{1,2})\s*(?:[:：](\d{2})|点\s*(半)?\s*(\d{1,2})?\s*分?|时\s*(半)?)\s*(?:之前|以前|前)?/;
-    const tm = timeRe.exec(work);
+    let tm = timeRe.exec(work);
+    let cnTime = false;
+    if (!tm) {
+      // 中文数字时间需要时段词（如“下午三点”）或“今晚/明晚”的提示；避免把“今天有一点忙”误判为 1 点。
+      const cnTimeRe = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*([零〇一二两三四五六七八九十]{1,3})\s*(?:点|时)\s*(半)?\s*(?:(\d{1,2})\s*分?)?\s*(?:之前|以前|前)?/;
+      const cm = cnTimeRe.exec(work);
+      if (cm && (cm[1] || nightHint)) { tm = cm; cnTime = true; }
+    }
     if (tm) {
-      let h = Number(tm[2]);
+      let h = cnTime ? cnToNumber(tm[2]) : Number(tm[2]);
       let mi = 0;
-      if (tm[3] != null) mi = Number(tm[3]);
-      else if (tm[4] === '半' || tm[6] === '半') mi = 30;
-      else if (tm[5] != null) mi = Number(tm[5]);
-      const period = tm[1] || '';
+      if (cnTime) {
+        if (tm[3] === '半') mi = 30;
+        else if (tm[4] != null) mi = Number(tm[4]);
+      } else {
+        if (tm[3] != null) mi = Number(tm[3]);
+        else if (tm[4] === '半' || tm[6] === '半') mi = 30;
+        else if (tm[5] != null) mi = Number(tm[5]);
+      }
+      const period = tm[1] || (nightHint ? '晚上' : '');
       if (period === '下午' || period === '傍晚' || period === '晚上' || period === '夜里' || period === '今晚' || period === '明晚') {
         if (h < 12) h += 12;
       } else if (period === '中午') {
@@ -421,7 +435,7 @@
       } else if (period === '凌晨') {
         if (h === 12) h = 0;
       }
-      if (h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
+      if (Number.isFinite(h) && h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
         time = { h, mi };
         hasTime = true;
         work = work.slice(0, tm.index) + ' ' + work.slice(tm.index + tm[0].length);

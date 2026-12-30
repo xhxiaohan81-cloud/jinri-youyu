@@ -1,5 +1,5 @@
 /* 今日有鱼 Service Worker：离线缓存 */
-const CACHE = 'autoplan-v3';
+const CACHE = 'autoplan-v4';
 const ASSETS = [
   './',
   './index.html',

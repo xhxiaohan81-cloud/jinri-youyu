@@ -23,14 +23,18 @@
     calendar: '<svg class="ico" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="15" rx="4"/><path d="M8 3.5v4M16 3.5v4M3.5 10.5h17"/><path d="M9 15.5l2.2 2.2 4-4.4"/></svg>',
     list: '<svg class="ico" viewBox="0 0 24 24"><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01M9 6.5h11M9 12h11M9 17.5h11"/></svg>',
     chevL: '<svg class="ico" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>',
-    chevR: '<svg class="ico" viewBox="0 0 24 24"><path d="M9.5 5.5 16 12l-6.5 6.5"/></svg>'
+    chevR: '<svg class="ico" viewBox="0 0 24 24"><path d="M9.5 5.5 16 12l-6.5 6.5"/></svg>',
+    search: '<svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>'
   };
 
   let state = null;
   let conflicts = {};
   let undoStack = [];
   let tab = 'today';
-  let showDone = false;
+  let taskMode = 'open';
+  let taskQuery = '';
+  let doneLimit = 30;
+  const DONE_PAGE = 30;
   let editingId = null;
   let courseSheetOpen = false;
   let selDay = null;
@@ -40,6 +44,9 @@
   let noticeTimers = [];
   let lastPlanAt = 0;
   let toastTimer = null;
+  let toastAction = null;
+  let sheetLastFocus = null;
+  const APP_VERSION = '1.2';
 
   /* ------------------------------ 工具 ------------------------------ */
   function $(sel, root) { return (root || document).querySelector(sel); }
@@ -319,13 +326,21 @@
     const b = $('#undoBtn');
     if (b) b.disabled = undoStack.length === 0;
   }
-  function toast(msg) {
+  function hideToast() {
     const el = $('#toast');
     if (!el) return;
-    el.textContent = msg;
+    el.classList.remove('show', 'has-action');
+    toastAction = null;
+  }
+  function toast(msg, action) {
+    const el = $('#toast');
+    if (!el) return;
+    toastAction = action && typeof action.fn === 'function' ? action : null;
+    el.innerHTML = `<span class="toast-text">${esc(msg)}</span>${toastAction ? `<button class="toast-action" type="button">${esc(toastAction.label || '撤销')}</button>` : ''}`;
+    el.classList.toggle('has-action', !!toastAction);
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    toastTimer = setTimeout(hideToast, toastAction ? 5000 : 2800);
   }
 
   /* ------------------------------ 提醒 ------------------------------ */
@@ -461,7 +476,7 @@
   }
   function emptyHTML(title, sub, action) {
     return `<div class="empty card">
-      <div class="empty-art">${ICON.calendar}</div>
+      <div class="empty-art"><img src="icon-192.png" alt=""></div>
       <div class="empty-title">${esc(title)}</div>
       <div class="empty-sub">${sub || ''}</div>
       ${action || ''}
@@ -550,6 +565,21 @@
     const summary = isToday
       ? (blocks.length ? `还能安排 <b>${fmtDur(Math.round(totalMin))}</b>` : (hasFixed ? '今天只有课程 / 固定安排' : '今天没有安排了'))
       : (blocks.length ? `已安排 <b>${fmtDur(Math.round(totalMin))}</b>` : (hasFixed ? '只有课程 / 固定安排' : (sel0 > today0 ? '这一天还没有安排' : '这一天没有安排')));
+    let nextLine = '';
+    if (isToday) {
+      const agenda = blocks
+        .map((b) => { const t = taskById(b.taskId); return t ? { start: b.start, end: b.end, title: t.title } : null; })
+        .filter(Boolean)
+        .concat(fixedItems.map((it) => ({ start: it.start, end: it.end, title: it.ev.title })))
+        .sort((a, b) => a.start - b.start);
+      const active = agenda.find((x) => x.start <= now && x.end > now);
+      const next = agenda.find((x) => x.start > now);
+      if (active) {
+        nextLine = `<div class="date-next live"><span class="next-dot"></span><span class="next-text">正在进行 · ${esc(active.title)}</span><span class="next-time">至 ${fmtTime(active.end)}</span></div>`;
+      } else if (next) {
+        nextLine = `<div class="date-next"><span class="next-dot"></span><span class="next-text">下一项 · ${esc(next.title)}</span><span class="next-time">${fmtTime(next.start)} 开始</span></div>`;
+      }
+    }
     const entries = blocks.map((b) => ({ start: b.start, html: blockHTML(b) }))
       .concat(fixedItems.map((it) => ({ start: it.start, html: fixedBlockHTML(it) })))
       .sort((a, b) => a.start - b.start);
@@ -571,6 +601,7 @@
             ${rel !== weekName ? `<span class="date-badge">${rel}</span>` : ''}
           </div>
           <div class="date-summary">${summary}</div>
+          ${nextLine}
           ${isToday ? '' : '<button class="linklike" type="button" data-action="go-today">回到今天</button>'}
         </div>
       </section>
@@ -674,14 +705,70 @@
     </div>`;
   }
   function doneCardHTML(t) {
+    const doneTag = t.completedAt ? `<span class="tag">${fmtTime(t.completedAt)} 完成</span>` : '';
     return `<div class="task-card done prio-${t.priority}">
       <div class="task-check static" aria-hidden="true">${ICON.check}</div>
       <div class="task-main" data-action="edit-task" data-task="${esc(t.id)}">
         <div class="task-title">${esc(t.title)}</div>
-        <div class="tag-row"><span class="tag">${fmtDur(t.minutes)}</span>${t.completedAt ? `<span class="tag">${esc(fmtMD(t.completedAt))} 完成</span>` : ''}</div>
+        <div class="tag-row"><span class="tag">${fmtDur(t.minutes)}</span>${doneTag}</div>
       </div>
       <button class="btn tiny" type="button" data-action="restore-task" data-task="${esc(t.id)}">恢复</button>
     </div>`;
+  }
+  function taskMatchesQuery(t, q) {
+    if (!q) return true;
+    return (String(t.title || '') + '\n' + String(t.notes || '')).toLowerCase().includes(q);
+  }
+  function renderTaskList() {
+    const box = $('#taskList');
+    if (!box) return;
+    const q = taskQuery.trim().toLowerCase();
+    const open = state.tasks.filter((t) => t.status !== 'done').sort(taskListSort);
+    const done = state.tasks.filter((t) => t.status === 'done')
+      .sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+
+    if (taskMode === 'done') {
+      const filtered = q ? done.filter((t) => taskMatchesQuery(t, q)) : done;
+      if (!filtered.length) {
+        box.innerHTML = emptyHTML(
+          q ? '没有匹配的已完成任务' : '还没有已完成任务',
+          q ? '换个关键词试试。' : (open.length ? '完成任务后会出现在这里。' : ''),
+          q ? '' : (open.length ? '<div class="btn-row" style="justify-content:center"><button class="btn" type="button" data-action="task-mode" data-mode="open">返回待办</button></div>' : '')
+        );
+        return;
+      }
+      const slice = filtered.slice(0, doneLimit);
+      const groups = [];
+      const byDay = new Map();
+      for (const t of slice) {
+        const ts = t.completedAt || t.deadline || t.createdAt || Date.now();
+        const key = startOfDay(ts);
+        if (!byDay.has(key)) { byDay.set(key, []); groups.push(key); }
+        byDay.get(key).push(t);
+      }
+      let html = q ? `<div class="list-meta">找到 ${filtered.length} 条</div>` : '';
+      for (const key of groups) {
+        html += `<div class="done-day"><span>${esc(relativeLabel(key))}</span><span class="done-day-date">${esc(fmtMD(key))}</span><span class="done-day-count">${byDay.get(key).length} 项</span></div>`;
+        html += byDay.get(key).map(doneCardHTML).join('');
+      }
+      if (slice.length < filtered.length) {
+        html += `<button class="btn soft load-more" type="button" data-action="more-done">显示更多（还有 ${filtered.length - slice.length} 个）</button>`;
+      }
+      box.innerHTML = html;
+      return;
+    }
+
+    const filtered = q ? open.filter((t) => taskMatchesQuery(t, q)) : open;
+    if (!filtered.length) {
+      box.innerHTML = emptyHTML(
+        q ? '没有匹配的待办' : '没有待办任务',
+        q ? '换个关键词试试。' : (done.length ? '可以在“已完成”里查看历史。' : '在输入框里添加一个任务开始吧。'),
+        q ? '' : (done.length ? '<div class="btn-row" style="justify-content:center"><button class="btn" type="button" data-action="task-mode" data-mode="done">查看已完成</button></div>' : '')
+      );
+      return;
+    }
+    box.innerHTML = `<div class="section-head"><h2>待办</h2><span class="muted small">${q ? '找到 ' + filtered.length + ' 个' : filtered.length + ' 个'}</span></div>`
+      + filtered.map(taskCardHTML).join('');
   }
   function renderTasks() {
     const el = $('#view-tasks');
@@ -689,24 +776,41 @@
     const open = state.tasks.filter((t) => t.status !== 'done').sort(taskListSort);
     const done = state.tasks.filter((t) => t.status === 'done').sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
     const aiOn = aiReady();
-    el.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>任务</h1>
-          <p>${open.length} 个待办${done.length ? ' · ' + done.length + ' 个已完成' : ''}</p>
-        </div>
-      </div>
-      <section class="card quick-card">
+    if (taskMode === 'done' && !done.length) taskMode = 'open';
+    const total = open.length + done.length;
+    const quick = `<section class="card quick-card">
         <form id="quickForm" class="quick-form">
           <input id="quickInput" type="text" placeholder="写周报 2小时 周五18点前" autocomplete="off" enterkeyhint="send" aria-label="一句话添加任务">
           <button id="quickBtn" class="btn primary" type="submit">添加</button>
         </form>
         <div class="hint">一句话添加：可写时长、截止时间、“重要/不急”。${aiOn ? ' <span class="badge ok">AI 解析已开启</span>' : ' <button class="linklike" type="button" data-action="goto-ai">开启 AI 解析</button>'} · <button class="linklike" type="button" data-action="open-add">详细填写</button></div>
-      </section>
-      <div class="section-head"><h2>待办</h2><span class="muted small">${open.length} 个</span></div>
-      ${open.length ? open.map(taskCardHTML).join('') : emptyHTML('还没有待办任务', '在上面输入一句话，或者点击右下角的＋详细填写。', '')}
-      ${done.length ? `<button class="done-toggle" type="button" data-action="toggle-done">已完成 ${done.length} 个 ${showDone ? '▾' : '▸'}</button>${showDone ? done.map(doneCardHTML).join('') : ''}` : ''}
+        <div class="quick-preview" id="quickPreview" aria-live="polite"></div>
+      </section>`;
+    const tabs = done.length ? `<div class="task-tabs" role="group" aria-label="任务状态">
+        <button class="task-tab${taskMode === 'open' ? ' active' : ''}" type="button" aria-pressed="${taskMode === 'open'}" data-action="task-mode" data-mode="open">待办 <span class="count">${open.length}</span></button>
+        <button class="task-tab${taskMode === 'done' ? ' active' : ''}" type="button" aria-pressed="${taskMode === 'done'}" data-action="task-mode" data-mode="done">已完成 <span class="count">${done.length}</span></button>
+      </div>` : '';
+    const search = total ? `<div class="task-search">${ICON.search}<input id="taskSearch" type="search" value="${esc(taskQuery)}" placeholder="搜索标题或备注" aria-label="搜索任务" autocomplete="off"></div>` : '';
+    const head = `<div class="page-head">
+        <div>
+          <h1>任务</h1>
+          <p>${open.length} 个待办${done.length ? ' · ' + done.length + ' 个已完成' : ''}</p>
+        </div>
+      </div>`;
+    if (!total) {
+      el.innerHTML = head + quick + emptyHTML('还没有待办任务', '在上面输入一句话，或者点击右下角的＋详细填写。', '');
+      updateQuickPreview();
+      return;
+    }
+    el.innerHTML = `
+      ${head}
+      ${taskMode === 'open' ? quick : ''}
+      ${tabs}
+      ${search}
+      <div id="taskList"></div>
     `;
+    if (taskMode === 'open') updateQuickPreview();
+    renderTaskList();
   }
 
   /* ------------------------------ 渲染：设置 ------------------------------ */
@@ -751,7 +855,15 @@
           <p>外观、排程规则、AI 与数据</p>
         </div>
       </div>
-      <section class="card">
+      <nav class="settings-nav" aria-label="设置分区">
+        <button class="chip" type="button" data-action="jump-settings" data-target="appearanceCard">外观</button>
+        <button class="chip" type="button" data-action="jump-settings" data-target="courseCard" aria-label="课程表设置">课程</button>
+        <button class="chip" type="button" data-action="jump-settings" data-target="rulesCard" aria-label="排程规则设置">规则</button>
+        <button class="chip" type="button" data-action="jump-settings" data-target="fixedCard" aria-label="固定日程设置">固定</button>
+        <button class="chip" type="button" data-action="jump-settings" data-target="aiCard">AI 解析</button>
+        <button class="chip" type="button" data-action="jump-settings" data-target="dataCard" aria-label="提醒与数据设置">数据</button>
+      </nav>
+      <section class="card" id="appearanceCard">
         <h2>外观</h2>
         <div class="field-label">主题色</div>
         <div class="theme-grid">
@@ -783,7 +895,7 @@
         </div>
       </section>
 
-      <section class="card">
+      <section class="card" id="rulesCard">
         <h2>排程规则</h2>
         <form id="settingsForm" class="form">
           <div class="row2">
@@ -803,7 +915,7 @@
         </form>
       </section>
 
-      <section class="card">
+      <section class="card" id="fixedCard">
         <h2>固定日程</h2>
         <div class="hint" style="margin-top:0">每周重复的固定安排（上班、健身等），排任务时会避开；课程请用上面的“课程表”导入。</div>
         ${fixedList || '<div class="muted" style="margin:8px 0">还没有固定日程</div>'}
@@ -833,7 +945,7 @@
         </form>
       </section>
 
-      <section class="card">
+      <section class="card" id="dataCard">
         <h2>提醒与数据</h2>
         <div class="hint" style="margin-top:0">开始提醒：${esc(notifText)}</div>
         <div class="btn-row" style="margin-top:10px">
@@ -854,6 +966,18 @@
           <li>排不下的任务会显示“需调整”和原因，缩短时长或放宽截止时间后自动重排。</li>
           ${bridge ? '<li>这是离线 Android 应用：开头的提醒由系统本地通知触发；导出的备份和 .ics 保存在“下载”目录。</li>' : '<li>在 Chrome 菜单里选“安装应用 / 添加到主屏幕”，之后可以像 App 一样离线使用。</li>'}
         </ul>
+      </section>
+      <section class="card about-card">
+        <div class="about-head">
+          <img src="icon-192.png" alt="">
+          <div>
+            <b>今日有鱼</b>
+            <span>v${APP_VERSION} · 本地优先的自动排程</span>
+          </div>
+        </div>
+        <div class="about-links">
+          <a href="https://github.com/xhxiaohan81-cloud/jinri-youyu" target="_blank" rel="noopener noreferrer">GitHub 源码与更新</a>
+        </div>
       </section>
     `;
   }
@@ -900,8 +1024,9 @@
       `<div class="period-row"><span>第${i + 1}节</span><input type="time" data-period-start="${i}" value="${esc(p.start)}" aria-label="第${i + 1}节开始"><input type="time" data-period-end="${i}" value="${esc(p.end)}" aria-label="第${i + 1}节结束"></div>`
     ).join('');
     return `
+      <div class="sheet-grab" aria-hidden="true"><span></span></div>
       <div class="sheet-head">
-        <h2>课程表</h2>
+        <h2 id="sheetTitle">课程表</h2>
         <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
       </div>
       <div class="course-toolbar">
@@ -983,6 +1108,7 @@
     $('#overlay').hidden = false;
     document.body.classList.add('no-scroll');
     updateCourseTermHint();
+    afterSheetOpen();
   }
   function refreshCourseSheet() {
     if (!courseSheetOpen) return;
@@ -1291,8 +1417,9 @@
     const prio = t ? t.priority : 2;
     const sheet = $('#sheet');
     sheet.innerHTML = `
+      <div class="sheet-grab" aria-hidden="true"><span></span></div>
       <div class="sheet-head">
-        <h2>${t ? '编辑任务' : '添加任务'}</h2>
+        <h2 id="sheetTitle">${t ? '编辑任务' : '添加任务'}</h2>
         <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
       </div>
       <form id="taskForm" class="form">
@@ -1312,6 +1439,12 @@
           <label>日期<input id="tDeadlineDate" type="date" value="${t ? toDateInput(deadline) : ''}"></label>
           <label>时间（留空 = 23:59）<input id="tDeadlineTime" type="time" value="${deadline != null ? toTimeInput(deadline) : ''}"></label>
         </div>
+        <div class="chips form-chips" id="deadlineChips" aria-label="快速设置截止日期">
+          <button type="button" class="chip" data-deadline="today">今天</button>
+          <button type="button" class="chip" data-deadline="tomorrow">明天</button>
+          <button type="button" class="chip" data-deadline="next-mon">下周一</button>
+          <button type="button" class="chip chip-quiet" data-deadline="clear">清空</button>
+        </div>
         <div class="field-label">最早开始（可选）</div>
         <div class="row2">
           <label>日期<input id="tEarliestDate" type="date" value="${earliest != null ? toDateInput(earliest) : ''}"></label>
@@ -1323,7 +1456,7 @@
           <label>固定日期<input id="tFixedDate" type="date" value="${fixedStart != null ? toDateInput(fixedStart) : ''}"></label>
           <label>固定开始时间<input id="tFixedTime" type="time" value="${fixedStart != null ? toTimeInput(fixedStart) : ''}"></label>
         </div>
-        <label>备注（可选）<textarea id="tNotes" rows="2" maxlength="500">${esc(t ? t.notes : '')}</textarea></label>
+        <label>备注（可选）<textarea id="tNotes" rows="2" maxlength="1000">${esc(t ? t.notes : '')}</textarea></label>
         ${t ? `<div class="hint">已完成 ${fmtDur(t.doneMinutes || 0)} / 计划 ${fmtDur(t.minutes)}。${t.fixedStart != null ? '固定任务只能手动移动。' : ''}</div>` : ''}
         <div class="btn-row">
           <button class="btn primary" type="submit">${t ? '保存修改' : '添加并排程'}</button>
@@ -1334,6 +1467,7 @@
     `;
     $('#overlay').hidden = false;
     document.body.classList.add('no-scroll');
+    afterSheetOpen('#tTitle');
 
     $$('#durChips .chip', sheet).forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -1361,15 +1495,140 @@
     syncFixed();
     const del = $('#tDelete');
     if (del) del.addEventListener('click', deleteEditingTask);
+    const deadlineChips = $('#deadlineChips');
+    if (deadlineChips) deadlineChips.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-deadline]') : null;
+      if (!btn) return;
+      const kind = btn.dataset.deadline;
+      const dateInput = $('#tDeadlineDate');
+      const timeInput = $('#tDeadlineTime');
+      if (!dateInput || !timeInput) return;
+      if (kind === 'clear') {
+        dateInput.value = '';
+        timeInput.value = '';
+        return;
+      }
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      if (kind === 'tomorrow') d.setDate(d.getDate() + 1);
+      else if (kind === 'next-mon') {
+        const add = (8 - d.getDay()) % 7 || 7;
+        d.setDate(d.getDate() + add);
+      }
+      dateInput.value = toDateInput(d.getTime());
+    });
+  }
+  function focusQuiet(el) {
+    if (!el) return;
+    try { el.focus({ preventScroll: true }); } catch (err) { try { el.focus(); } catch (err2) { /* ignore */ } }
+  }
+  function afterSheetOpen(focusSelector) {
+    const sheet = $('#sheet');
+    if (!sheet) return;
+    sheet.setAttribute('tabindex', '-1');
+    sheet.setAttribute('aria-labelledby', 'sheetTitle');
+    sheetLastFocus = document.activeElement;
+    if (focusSelector) {
+      const target = sheet.querySelector(focusSelector);
+      if (target) { focusQuiet(target); return; }
+    }
+    focusQuiet(sheet);
+  }
+  function afterSheetClose() {
+    const prev = sheetLastFocus;
+    sheetLastFocus = null;
+    if (prev && document.contains(prev)) focusQuiet(prev);
+  }
+  function onKeydown(e) {
+    const overlay = $('#overlay');
+    if (!overlay || overlay.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeSheet(); return; }
+    if (e.key !== 'Tab') return;
+    const sheet = $('#sheet');
+    if (!sheet) return;
+    const focusable = $$('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])', sheet)
+      .filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
+    if (!focusable.length) { e.preventDefault(); focusQuiet(sheet); return; }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || document.activeElement === sheet || !sheet.contains(document.activeElement)) {
+        e.preventDefault(); focusQuiet(last);
+      }
+    } else if (document.activeElement === last || !sheet.contains(document.activeElement)) {
+      e.preventDefault(); focusQuiet(first);
+    }
+  }
+  function onInput(e) {
+    const target = e.target;
+    if (!target) return;
+    if (target.id === 'quickInput') updateQuickPreview();
+    else if (target.id === 'taskSearch') {
+      taskQuery = target.value;
+      doneLimit = DONE_PAGE;
+      renderTaskList();
+    }
+  }
+  function onToastClick(e) {
+    const btn = e.target && e.target.closest ? e.target.closest('.toast-action') : null;
+    if (!btn) return;
+    const fn = toastAction && toastAction.fn;
+    hideToast();
+    if (typeof fn === 'function') fn();
+  }
+  function bindSheetDrag() {
+    const sheet = $('#sheet');
+    if (!sheet) return;
+    let drag = null;
+    sheet.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!e.target || !e.target.closest || !e.target.closest('.sheet-grab')) return;
+      if (sheet.scrollTop > 0) return;
+      drag = { id: e.pointerId, startY: e.clientY, startX: e.clientX, startT: performance.now(), dy: 0 };
+      sheet.classList.add('dragging');
+      try { if (sheet.setPointerCapture) sheet.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    });
+    sheet.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dy = e.clientY - drag.startY;
+      const dx = e.clientX - drag.startX;
+      if (dy < 0) return;
+      if (Math.abs(dx) > Math.abs(dy) && dy < 14) return;
+      drag.dy = dy;
+      sheet.style.transform = 'translateY(' + dy + 'px)';
+      const overlay = $('#overlay');
+      if (overlay) overlay.style.opacity = String(Math.max(0.35, 1 - dy / 500));
+      if (dy > 6 && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    const finish = (e) => {
+      if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+      const dy = drag.dy || 0;
+      const dt = Math.max(1, performance.now() - drag.startT);
+      const shouldClose = dy > 110 || (dy > 28 && dy / dt > 0.55);
+      drag = null;
+      sheet.classList.remove('dragging');
+      if (shouldClose) { closeSheet(); return; }
+      sheet.style.transform = '';
+      const overlay = $('#overlay');
+      if (overlay) overlay.style.opacity = '';
+    };
+    sheet.addEventListener('pointerup', finish);
+    sheet.addEventListener('pointercancel', finish);
   }
   function closeSheet() {
     const overlay = $('#overlay');
     if (!overlay || overlay.hidden) return;
+    const sheet = $('#sheet');
+    if (sheet) {
+      sheet.style.transform = '';
+      sheet.classList.remove('dragging');
+    }
+    overlay.style.opacity = '';
     overlay.hidden = true;
     $('#sheet').innerHTML = '';
     document.body.classList.remove('no-scroll');
     editingId = null;
     courseSheetOpen = false;
+    afterSheetClose();
   }
   function saveTaskForm() {
     const title = $('#tTitle').value.trim();
@@ -1405,10 +1664,13 @@
         id: uid('t'), title, minutes, deadline, earliest, priority, splittable,
         fixedStart, notes, status: 'open', doneMinutes: 0, createdAt: Date.now()
       }));
+      taskMode = 'open';
+      taskQuery = '';
+      doneLimit = DONE_PAGE;
     }
     runPlan(); saveState(); closeSheet();
     render();
-    toast(existing ? '已保存并重新排程' : '已添加并排程');
+    toast(existing ? '已保存并重新排程' : '已添加并排程', { label: '撤销', fn: undo });
   }
   function deleteEditingTask() {
     const t = editingId ? taskById(editingId) : null;
@@ -1417,7 +1679,7 @@
     pushUndo();
     state.tasks = state.tasks.filter((x) => x.id !== t.id);
     runPlan(); saveState(); closeSheet(); render();
-    toast('已删除任务');
+    toast('已删除任务', { label: '撤销', fn: undo });
   }
 
   /* ------------------------------ 完成 / 恢复 ------------------------------ */
@@ -1430,7 +1692,7 @@
     t.doneMinutes = Math.min(t.minutes, (t.doneMinutes || 0) + len);
     if (t.doneMinutes >= t.minutes) { t.status = 'done'; t.completedAt = Date.now(); }
     runPlan(); saveState(); render();
-    toast(t.status === 'done' ? '已完成「' + t.title + '」' : '已记录这一时段，剩余 ' + fmtDur(t.minutes - t.doneMinutes));
+    toast(t.status === 'done' ? '已完成「' + t.title + '」' : '已记录这一时段，剩余 ' + fmtDur(t.minutes - t.doneMinutes), { label: '撤销', fn: undo });
   }
   function completeTask(taskId) {
     const t = taskById(taskId);
@@ -1438,7 +1700,7 @@
     pushUndo();
     t.status = 'done'; t.doneMinutes = t.minutes; t.completedAt = Date.now();
     runPlan(); saveState(); render();
-    toast('已完成：' + t.title);
+    toast('已完成：' + t.title, { label: '撤销', fn: undo });
   }
   function restoreTask(taskId) {
     const t = taskById(taskId);
@@ -1446,7 +1708,7 @@
     pushUndo();
     t.status = 'open'; t.completedAt = null; t.doneMinutes = 0;
     runPlan(); saveState(); render();
-    toast('已恢复到待办，重新排程');
+    toast('已恢复到待办，重新排程', { label: '撤销', fn: undo });
   }
 
   /* ------------------------------ 设置与固定日程 ------------------------------ */
@@ -1465,7 +1727,7 @@
     pushUndo();
     state.settings = next;
     runPlan(); saveState(); render();
-    toast('规则已保存，日程已重排');
+    toast('规则已保存，日程已重排', { label: '撤销', fn: undo });
   }
   function addFixedEvent() {
     const title = $('#fTitle').value.trim();
@@ -1478,7 +1740,7 @@
     pushUndo();
     state.fixed.push({ id: uid('f'), title, days, start, end });
     runPlan(); saveState(); render();
-    toast('已添加固定日程，日程已重排');
+    toast('已添加固定日程，日程已重排', { label: '撤销', fn: undo });
   }
   function deleteFixed(id) {
     const f = state.fixed.find((x) => x.id === id);
@@ -1487,10 +1749,35 @@
     pushUndo();
     state.fixed = state.fixed.filter((x) => x.id !== id);
     runPlan(); saveState(); render();
-    toast('已删除固定日程');
+    toast('已删除固定日程', { label: '撤销', fn: undo });
   }
 
   /* ------------------------------ 一句话解析 + AI ------------------------------ */
+  function updateQuickPreview() {
+    const input = $('#quickInput');
+    const box = $('#quickPreview');
+    if (!input || !box) return;
+    const text = input.value.trim();
+    if (!text) {
+      box.classList.remove('show');
+      box.innerHTML = '';
+      return;
+    }
+    let parsed = null;
+    try { parsed = S.parseQuickAdd(text, Date.now()); } catch (err) { parsed = null; }
+    if (!parsed || !parsed.title) parsed = { title: text, minutes: 30, deadline: null, earliest: null, priority: 2, fixedStart: null, splittable: true };
+    const tags = [fmtDur(parsed.minutes)];
+    if (parsed.fixedStart != null) tags.push('固定 ' + fmtDeadline(parsed.fixedStart));
+    if (parsed.deadline != null) tags.push('截止 ' + fmtDeadline(parsed.deadline));
+    if (parsed.earliest != null) tags.push('最早 ' + fmtDeadline(parsed.earliest));
+    tags.push(PRIORITY_LABEL[parsed.priority] || '中优先');
+    if (parsed.splittable === false) tags.push('不拆分');
+    if (parsed.deadline == null && parsed.earliest == null && parsed.fixedStart == null) tags.push('自动找空闲');
+    box.innerHTML = `<div class="quick-preview-head"><span>将添加</span><em class="quick-mode">${aiReady() ? '提交时由 AI 解析' : '本地解析'}</em></div>
+      <div class="quick-preview-title">${esc(parsed.title || text)}</div>
+      <div class="quick-preview-tags">${tags.map((x) => `<span class="tag">${esc(x)}</span>`).join('')}</div>`;
+    box.classList.add('show');
+  }
   async function handleQuickAdd() {
     const input = $('#quickInput');
     if (!input) return;
@@ -1520,8 +1807,11 @@
         status: 'open', doneMinutes: 0, createdAt: Date.now()
       });
       state.tasks.push(t);
+      taskMode = 'open';
+      taskQuery = '';
+      doneLimit = DONE_PAGE;
       runPlan(); saveState(); render();
-      toast('已添加：' + t.title + ' · ' + fmtDur(t.minutes) + (usedAI ? '（AI）' : (aiFailed ? '（AI 失败，已用本地解析）' : '')));
+      toast('已添加：' + t.title + ' · ' + fmtDur(t.minutes) + (usedAI ? '（AI）' : (aiFailed ? '（AI 失败，已用本地解析）' : '')), { label: '撤销', fn: undo });
     } catch (err) {
       console.error(err);
       toast('添加失败：' + (err && err.message ? err.message : '未知错误'));
@@ -1712,7 +2002,7 @@
       pushUndo();
       state = normalizeState(data);
       runPlan(); saveState(); render();
-      toast('备份已导入');
+      toast('备份已导入', { label: '撤销', fn: undo });
     } catch (err) {
       toast('导入失败：' + (err && err.message ? err.message : '未知错误'));
     }
@@ -1734,7 +2024,16 @@
       case 'complete-block': completeBlock(el.dataset.task, el.dataset.block); break;
       case 'complete-task': completeTask(el.dataset.task); break;
       case 'restore-task': restoreTask(el.dataset.task); break;
-      case 'toggle-done': showDone = !showDone; render(); break;
+      case 'task-mode':
+        taskMode = el.dataset.mode === 'done' ? 'done' : 'open';
+        taskQuery = '';
+        doneLimit = DONE_PAGE;
+        renderTasks();
+        break;
+      case 'more-done':
+        doneLimit += DONE_PAGE;
+        renderTaskList();
+        break;
       case 'delete-fixed': deleteFixed(el.dataset.id); break;
       case 'enable-notif': enableNotifications(); break;
       case 'test-ai': testAI(); break;
@@ -1761,6 +2060,11 @@
       case 'delete-course': deleteCourse(el.dataset.id); break;
       case 'clear-courses': clearCourses(); break;
       case 'set-theme': setTheme(el.dataset.theme); break;
+      case 'jump-settings': {
+        const target = document.getElementById(el.dataset.target || '');
+        if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        break;
+      }
       case 'pick-launcher-icon': {
         const b = nativeBridge();
         if (b && typeof b.pickLauncherIcon === 'function') b.pickLauncherIcon();
@@ -1842,9 +2146,14 @@
     document.addEventListener('click', onClick);
     document.addEventListener('submit', onSubmit);
     document.addEventListener('change', onChange);
+    document.addEventListener('input', onInput);
+    document.addEventListener('keydown', onKeydown);
     document.addEventListener('visibilitychange', onVisibility);
     $('#fabAdd').addEventListener('click', () => openTaskSheet(null));
     $('#undoBtn').addEventListener('click', undo);
+    const toastEl = $('#toast');
+    if (toastEl) toastEl.addEventListener('click', onToastClick);
+    bindSheetDrag();
   }
   function init() {
     state = loadState();

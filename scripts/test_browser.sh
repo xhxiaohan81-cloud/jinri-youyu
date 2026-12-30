@@ -27,3 +27,5 @@ APP_URL="http://127.0.0.1:$WEB_PORT" MOCK_AI_URL="http://127.0.0.1:$AI_PORT" \
   node "$ROOT_DIR/tests/course.test.js"
 APP_URL="http://127.0.0.1:$WEB_PORT" MOCK_AI_URL="http://127.0.0.1:$AI_PORT" \
   node "$ROOT_DIR/tests/native.test.js"
+APP_URL="http://127.0.0.1:$WEB_PORT" MOCK_AI_URL="http://127.0.0.1:$AI_PORT" \
+  node "$ROOT_DIR/tests/interactions.test.js"

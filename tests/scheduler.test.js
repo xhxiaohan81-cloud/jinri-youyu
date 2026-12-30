@@ -200,7 +200,9 @@ section('P1 一句话解析');
     { text: '不紧急 整理桌面 20分钟', title: '整理桌面', minutes: 20, priority: 1, deadline: null },
     { text: '重要 写PPT 2小时', title: '写PPT', minutes: 120, priority: 3, deadline: null },
     { text: '开会 1小时 明天9点', title: '开会', minutes: 60, priority: 2, deadline: D(2026, 12, 29, 9, 0) },
-    { text: '后天 上午10点 体检', title: '体检', minutes: 30, priority: 2, deadline: D(2026, 12, 30, 10, 0) }
+    { text: '后天 上午10点 体检', title: '体检', minutes: 30, priority: 2, deadline: D(2026, 12, 30, 10, 0) },
+    { text: '明天下午三点前交报告 90分钟', title: '交报告', minutes: 90, priority: 2, deadline: D(2026, 12, 29, 15, 0) },
+    { text: '今晚八点半 写总结', title: '写总结', minutes: 30, priority: 2, deadline: D(2026, 12, 28, 20, 30) }
   ];
   for (const c of cases) {
     const p = S.parseQuickAdd(c.text, now);
@@ -224,6 +226,8 @@ section('P2 其他解析');
   eq(p.title, '仅文字标题', '无其他信息时标题保留');
   p = S.parseQuickAdd('周五 18:30 前 交作业', D(2027, 1, 1, 10, 0));
   ok(p.deadline === D(2027, 1, 1, 18, 30), '当天周五视为今天截止: ' + new Date(p.deadline).toString());
+  p = S.parseQuickAdd('今天有一点忙 整理桌面', now);
+  eq(p.title, '有一点忙 整理桌面', '“有一点”不会被误判为凌晨 1 点');
 }
 
 section('ICS');
