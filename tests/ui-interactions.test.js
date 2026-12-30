@@ -97,7 +97,19 @@ function tick(ms) { return new Promise((r) => setTimeout(r, ms || 20)); }
   ok(!!document.querySelector('#quickInput'), '待办模式有快速输入');
   ok(document.querySelectorAll('#view-tasks .task-card').length === 3, '待办列表恢复为 3 条');
 
-  console.log('\nI7 无运行时错误');
+  console.log('\nI7 OpenCode 预设');
+  document.querySelector('[data-tab="settings"]').click();
+  await tick(20);
+  document.querySelector('[data-action="fill-ai-provider"][data-provider-name="OpenCode Go"]').click();
+  await tick(10);
+  ok(document.querySelector('#aiBase').value === 'https://opencode.ai/inference/go/openai/v1', '填入 OpenCode Go 地址');
+  ok(document.querySelector('#aiModel').value === 'glm-5.3', '填入示例模型');
+  ok(document.querySelector('#view-settings').textContent.includes('免费模型仅限 OpenCode 客户端'), '说明免费模型限制');
+  document.querySelector('[data-action="fill-ai-provider"][data-provider-name="OpenCode Console"]').click();
+  await tick(10);
+  ok(document.querySelector('#aiBase').value === 'https://opencode.ai/inference/openai/v1', '填入 OpenCode Console 地址');
+
+  console.log('\nI8 无运行时错误');
   ok(errors.length === 0, '没有未捕获错误' + (errors.length ? '：' + errors.slice(0, 3).join(' | ') : ''));
 
   console.log(failed === 0 ? '\n交互测试全部通过' : '\n有 ' + failed + ' 项失败');

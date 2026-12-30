@@ -46,7 +46,9 @@
   let toastTimer = null;
   let toastAction = null;
   let sheetLastFocus = null;
-  const APP_VERSION = '1.2';
+  const aiNativePending = {};
+  let aiNativeSeq = 0;
+  const APP_VERSION = '1.3';
 
   /* ------------------------------ 工具 ------------------------------ */
   function $(sel, root) { return (root || document).querySelector(sel); }
@@ -262,6 +264,52 @@
     } catch (err) { /* ignore */ }
     return null;
   }
+  function aiUrlInfo(url) {
+    try {
+      const u = new URL(url);
+      const opencode = /(^|\.)opencode\.ai$/i.test(u.hostname);
+      return {
+        opencode,
+        opencodeGo: opencode && /\/go(?:\/|$)/.test(u.pathname)
+      };
+    } catch (err) {
+      return { opencode: false, opencodeGo: false };
+    }
+  }
+  function nativeAiPost(url, headers, body) {
+    const bridge = window.AndroidBridge || nativeBridge();
+    if (!bridge || typeof bridge.aiPost !== 'function') return Promise.reject(new Error('原生网络桥不可用'));
+    return new Promise((resolve, reject) => {
+      const id = 'ai_' + (++aiNativeSeq);
+      const timer = setTimeout(() => {
+        if (aiNativePending[id]) {
+          delete aiNativePending[id];
+          reject(new Error('请求超时'));
+        }
+      }, 150000);
+      aiNativePending[id] = {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      };
+      try {
+        bridge.aiPost(url, JSON.stringify(headers), body, id);
+      } catch (err) {
+        delete aiNativePending[id];
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  }
+  window.__onNativeAIResponse = function (id, raw) {
+    const pending = aiNativePending[id];
+    if (!pending) return;
+    delete aiNativePending[id];
+    let result = null;
+    try { result = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (err) { result = null; }
+    if (!result) { pending.reject(new Error('原生 HTTP 返回异常')); return; }
+    if (!Number(result.status)) { pending.reject(new Error(result.error || '网络错误')); return; }
+    pending.resolve(result);
+  };
   function loadPrefs() {
     try {
       const raw = localStorage.getItem(PREFS_KEY);
@@ -934,10 +982,16 @@
         <h2>AI 解析 ${aiBadge}</h2>
         <form id="aiForm" class="form">
           <label class="checkline"><input type="checkbox" id="aiEnabled" ${aiCfg.enabled ? 'checked' : ''}><span>用 AI 解析一句话任务</span></label>
+          <div class="field-label">服务预设</div>
+          <div class="chips form-chips">
+            <button class="chip" type="button" data-action="fill-ai-provider" data-url="https://api.deepseek.com" data-model="deepseek-chat" data-provider-name="DeepSeek">DeepSeek</button>
+            <button class="chip" type="button" data-action="fill-ai-provider" data-url="https://opencode.ai/inference/openai/v1" data-model="glm-5.3" data-provider-name="OpenCode Console">OpenCode Console</button>
+            <button class="chip" type="button" data-action="fill-ai-provider" data-url="https://opencode.ai/inference/go/openai/v1" data-model="glm-5.3" data-provider-name="OpenCode Go">OpenCode Go</button>
+          </div>
           <label>接口地址（OpenAI 兼容）<input type="url" id="aiBase" value="${esc(aiCfg.baseUrl)}" placeholder="https://api.deepseek.com" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-          <label>模型<input type="text" id="aiModel" value="${esc(aiCfg.model)}" placeholder="deepseek-chat" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+          <label>模型<input type="text" id="aiModel" value="${esc(aiCfg.model)}" placeholder="deepseek-chat / glm-5.3" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
           <label>API Key<input type="password" id="aiKey" value="${esc(aiCfg.key)}" placeholder="sk-..." autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-          <div class="hint">Key 只存在这台设备的浏览器里，不会写进导出的备份。AI 只负责把一句话转成任务字段，排程仍在本机完成；断网或没填 Key 时自动使用本地解析。若接口不允许浏览器跨域，可换支持 CORS 的地址。</div>
+          <div class="hint">Key 只保存在本机，不会写进备份。AI 只把一句话转成任务字段，排程仍在本机完成；断网或没填 Key 时自动使用本地解析。OpenCode 可用上面的 Console / Go 预设：Go 自动带会话请求头；免费模型仅限 OpenCode 客户端，第三方接口会返回 403。Android 版通过原生请求访问 AI 接口，网页版可能受浏览器 CORS 限制。</div>
           <div class="btn-row">
             <button class="btn primary" type="submit">保存 AI 设置</button>
             <button class="btn" type="button" data-action="test-ai">测试连接</button>
@@ -1907,22 +1961,37 @@
       temperature: opts.temperature != null ? opts.temperature : 0,
       stream: false
     }, opts.maxTokens ? { max_tokens: opts.maxTokens } : {});
-    let res;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiCfg.key },
-        body: JSON.stringify(body)
-      });
-    } catch (err) {
-      throw new Error('网络错误或接口不允许跨域');
+    const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiCfg.key };
+    if (aiUrlInfo(url).opencodeGo) headers['x-opencode-session'] = uid('ses');
+    let statusCode = 0;
+    let responseText = '';
+    const bridge = window.AndroidBridge && typeof window.AndroidBridge.aiPost === 'function' ? window.AndroidBridge : null;
+    if (bridge) {
+      // Android 版通过原生 HTTP 请求发送 AI 请求，不受浏览器 CORS 限制（OpenCode 等接口必需）。
+      try {
+        const result = await nativeAiPost(url, headers, JSON.stringify(body));
+        statusCode = Number(result.status) || 0;
+        responseText = result.body == null ? '' : String(result.body);
+        if (!statusCode) throw new Error(result.error || '网络错误');
+      } catch (err) {
+        throw new Error('网络错误：' + (err && err.message ? err.message : '未知错误'));
+      }
+    } else {
+      try {
+        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+        statusCode = res.status;
+        responseText = await res.text();
+      } catch (err) {
+        if (aiUrlInfo(url).opencode) throw new Error('OpenCode 接口不允许浏览器跨域，请使用 Android 版（或支持 CORS 的代理）');
+        throw new Error('网络错误或接口不允许跨域');
+      }
     }
-    if (!res.ok) {
-      let detail = '';
-      try { detail = (await res.text()).slice(0, 120); } catch (err) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + (detail ? '：' + detail : ''));
+    if (statusCode < 200 || statusCode >= 300) {
+      throw new Error('HTTP ' + statusCode + (responseText ? '：' + responseText.slice(0, 120) : ''));
     }
-    const data = await res.json();
+    if (!responseText) throw new Error('AI 返回为空');
+    let data;
+    try { data = JSON.parse(responseText); } catch (err) { throw new Error('AI 返回不是 JSON'); }
     const choice = data && data.choices && data.choices[0];
     let content = choice && choice.message ? choice.message.content : '';
     if (Array.isArray(content)) content = content.map((c) => (typeof c === 'string' ? c : (c && c.text) || '')).join('');
@@ -2037,6 +2106,14 @@
       case 'delete-fixed': deleteFixed(el.dataset.id); break;
       case 'enable-notif': enableNotifications(); break;
       case 'test-ai': testAI(); break;
+      case 'fill-ai-provider': {
+        const base = $('#aiBase');
+        const model = $('#aiModel');
+        if (base) base.value = el.dataset.url || '';
+        if (model) model.value = el.dataset.model || '';
+        toast('已填入 ' + (el.dataset.providerName || '服务') + ' 地址和示例模型，请填写 API Key');
+        break;
+      }
       case 'export-json': exportJSON(); break;
       case 'export-ics': exportICS(); break;
       case 'import-json': {

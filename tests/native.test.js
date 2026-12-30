@@ -12,7 +12,7 @@ function ok(cond, msg) { if (cond) console.log('  ✓ ' + msg); else { failed++;
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => {
-    window.__calls = { setReminders: [], saveFile: [], requestPermission: 0, systemBars: [], sw: 0, pickLauncher: 0 };
+    window.__calls = { setReminders: [], saveFile: [], requestPermission: 0, systemBars: [], sw: 0, pickLauncher: 0, aiPost: [] };
     window.__notifStatus = 'default';
     window.__launcherIcon = 'ABO';
     window.AndroidBridge = {
@@ -23,7 +23,26 @@ function ok(cond, msg) { if (cond) console.log('  ✓ ' + msg); else { failed++;
       saveFile: (name, content, mime) => { window.__calls.saveFile.push({ name, content, mime }); },
       setSystemBars: (bg, dark) => { window.__calls.systemBars.push([bg, dark]); },
       getLauncherIcon: () => window.__launcherIcon,
-      pickLauncherIcon: () => { window.__calls.pickLauncher++; }
+      pickLauncherIcon: () => { window.__calls.pickLauncher++; },
+      aiPost: (url, headersJson, body, requestId) => {
+        let headers = {};
+        let parsed = {};
+        try { headers = JSON.parse(headersJson); parsed = JSON.parse(body); } catch (e) { /* ignore */ }
+        window.__calls.aiPost.push({ url, headers, body: parsed });
+        let content = 'OK';
+        const system = parsed && parsed.messages && parsed.messages[0] ? String(parsed.messages[0].content || '') : '';
+        if (system.includes('把用户的一句话转成一个 JSON 对象')) {
+          content = JSON.stringify({
+            title: 'AI 任务', minutes: 45, deadline: null, earliest: null,
+            priority: 2, splittable: true, fixedStart: null, notes: ''
+          });
+        }
+        const bodyText = JSON.stringify({ choices: [{ message: { content } }] });
+        const result = JSON.stringify({ ok: true, status: 200, body: bodyText });
+        setTimeout(() => {
+          if (window.__onNativeAIResponse) window.__onNativeAIResponse(requestId, result);
+        }, 10);
+      }
     };
     if (navigator.serviceWorker && navigator.serviceWorker.register) {
       navigator.serviceWorker.register = () => { window.__calls.sw++; return Promise.reject(new Error('should not register')); };
@@ -88,6 +107,31 @@ function ok(cond, msg) { if (cond) console.log('  ✓ ' + msg); else { failed++;
   c = await calls();
   const lastBar = c.systemBars[c.systemBars.length - 1];
   ok(lastBar[0] === '#101410' && lastBar[1] === true, '深色时系统栏同步深色');
+
+  console.log('\nN5B AI 设置与原生网络桥');
+  await page.click('[data-action="fill-ai-provider"][data-provider-name="OpenCode Go"]');
+  const aiFilled = await page.evaluate(() => ({
+    base: document.querySelector('#aiBase').value,
+    model: document.querySelector('#aiModel').value
+  }));
+  ok(aiFilled.base === 'https://opencode.ai/inference/go/openai/v1' && aiFilled.model === 'glm-5.3', 'OpenCode Go 预设填入接口地址和示例模型');
+  await page.fill('#aiKey', 'oc_sk_test');
+  await page.check('#aiEnabled');
+  await page.click('#aiForm button[type="submit"]');
+  await page.waitForTimeout(120);
+  await page.click('[data-action="test-ai"]');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('连接成功'), null, { timeout: 10000 });
+  let aiCall = (await calls()).aiPost.pop();
+  ok(!!aiCall && aiCall.url === 'https://opencode.ai/inference/go/openai/v1/chat/completions', '测试连接走原生 HTTP 桥和正确地址');
+  ok(!!aiCall && aiCall.headers.Authorization === 'Bearer oc_sk_test', '原生请求携带 API Key');
+  ok(!!aiCall && /^ses_/.test(aiCall.headers['x-opencode-session'] || ''), 'OpenCode Go 自动携带 x-opencode-session');
+  await page.click('[data-tab="tasks"]');
+  await page.fill('#quickInput', 'AI 测试任务 40分钟');
+  await page.click('#quickBtn');
+  await page.waitForFunction(() => document.querySelector('#view-tasks').textContent.includes('AI 任务'), null, { timeout: 10000 });
+  aiCall = (await calls()).aiPost.pop();
+  ok(!!aiCall && aiCall.url === 'https://opencode.ai/inference/go/openai/v1/chat/completions', '一句话 AI 解析走原生桥');
+  ok(await page.evaluate(() => JSON.parse(localStorage.getItem('autoplan.v2')).tasks.some((t) => t.title === 'AI 任务')), '原生桥返回的任务被添加');
 
   console.log('\nN6 原生返回键关闭面板');
   await page.click('[data-tab="today"]');

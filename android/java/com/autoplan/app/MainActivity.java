@@ -29,12 +29,18 @@ import com.autoplan.app.icons.IconPicker;
 import com.autoplan.app.icons.LauncherIcons;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
@@ -272,6 +278,65 @@ public class MainActivity extends Activity {
         return "已保存到 " + file.getAbsolutePath();
     }
 
+    private static String readHttpBody(InputStream in) throws IOException {
+        if (in == null) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            try { in.close(); } catch (Exception e) { /* ignore */ }
+        }
+    }
+
+    private String nativeAiPost(String urlStr, String headersJson, String body) {
+        JSONObject result = new JSONObject();
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(urlStr);
+            String protocol = url.getProtocol();
+            if (!"http".equals(protocol) && !"https".equals(protocol)) throw new IOException("只支持 HTTP/HTTPS");
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(20000);
+            connection.setReadTimeout(120000);
+            connection.setDoOutput(true);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", "JinriYouyu/1.3");
+            if (headersJson != null && !headersJson.isEmpty()) {
+                JSONObject headers = new JSONObject(headersJson);
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    if ("content-length".equalsIgnoreCase(key) || "host".equalsIgnoreCase(key)) continue;
+                    connection.setRequestProperty(key, headers.optString(key, ""));
+                }
+            }
+            byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = connection.getOutputStream();
+            try { os.write(payload); } finally { os.close(); }
+            int status = connection.getResponseCode();
+            InputStream is = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            String text = readHttpBody(is);
+            result.put("ok", status >= 200 && status < 300);
+            result.put("status", status);
+            result.put("body", text);
+        } catch (Exception e) {
+            try {
+                result.put("ok", false);
+                result.put("status", 0);
+                result.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            } catch (Exception ignored) { /* ignore */ }
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+        return result.toString();
+    }
+
     private class Bridge {
         @JavascriptInterface
         public boolean isNativeApp() {
@@ -354,6 +419,25 @@ public class MainActivity extends Activity {
                     }
                 });
             }
+        }
+
+        @JavascriptInterface
+        public void aiPost(final String url, final String headersJson, final String body, final String requestId) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final String payload = nativeAiPost(url, headersJson, body);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView == null) return;
+                            String js = "window.__onNativeAIResponse && window.__onNativeAIResponse("
+                                    + JSONObject.quote(requestId) + "," + JSONObject.quote(payload) + ");";
+                            webView.evaluateJavascript(js, null);
+                        }
+                    });
+                }
+            }, "AutoPlanAiHttp").start();
         }
 
         @JavascriptInterface

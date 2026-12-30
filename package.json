@@ -1,6 +1,6 @@
 {
   "name": "jinri-youyu",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "今日有鱼：一款根据任务自动安排日程的离线 PWA / Android 应用",
   "license": "MIT",

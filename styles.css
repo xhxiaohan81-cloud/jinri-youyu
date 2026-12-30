@@ -604,6 +604,7 @@ input:focus, textarea:focus, select:focus {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 14%, transparent);
 }
 textarea { resize: vertical; min-height: 66px; }
+.form input[type="url"] { font-size: 13px; text-overflow: ellipsis; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .checkline { flex-direction: row !important; align-items: center; gap: 9px; color: var(--text) !important; font-size: 14px !important; font-weight: 550 !important; }
 .checkline input { width: 18px; height: 18px; accent-color: var(--brand); flex: 0 0 auto; }
